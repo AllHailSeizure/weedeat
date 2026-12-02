@@ -17,6 +17,16 @@ a report plus exact commands — never an automatic delete:
 Extracted from [Synapse](https://github.com/AllHailSeizure/synapse) to stand
 on its own — install it independently of the rest of that workflow system.
 
+## Install as a Codex plugin
+
+```sh
+codex plugin marketplace add AllHailSeizure/ai-plugins
+```
+
+Install Weedeat from the Plugins directory in the ChatGPT desktop app. Invoke
+`$asset-churn-audit` or `$worktree-cleanup` in the Git repository you want to survey.
+The survey scripts require Python and Git.
+
 ## Install as a Claude Code plugin
 
 Add this repo as a marketplace and install the `weedeat` plugin from it; the
