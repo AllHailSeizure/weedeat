@@ -1,0 +1,9 @@
+{
+  "name": "weedeat",
+  "description": "Audit asset churn and survey Git worktree and branch sprawl.",
+  "skills": "./skills/",
+  "interface": {
+    "displayName": "Weedeat",
+    "category": "Productivity"
+  }
+}
