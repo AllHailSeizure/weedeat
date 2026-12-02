@@ -40,8 +40,9 @@ that's your authorization for that level only — not for REVIEW or HOLD.
 python <weedeat>/scripts/survey_worktrees.py --json survey.json
 ```
 
-`<weedeat>` is this weedeat install — `$CLAUDE_PLUGIN_ROOT` when installed as a
-plugin. Write the JSON somewhere scratch, not into the repo.
+`<weedeat>` is the plugin root, two directories above this `SKILL.md`.
+In Claude Code it is also available as `$CLAUDE_PLUGIN_ROOT`. Write the JSON
+outside the repository being surveyed.
 
 It fetches and prunes first (pass `--no-fetch` to skip), then prints a markdown
 report grouped by risk level. It takes a couple of minutes on a large repo because it runs
