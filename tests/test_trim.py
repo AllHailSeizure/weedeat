@@ -3,7 +3,7 @@ from __future__ import annotations
 import unittest
 from unittest.mock import patch
 
-from weedeat.trim import execute_trim, trim_candidates
+from weedeat.trim import execute_trim, plan_trim, trim_candidates
 
 
 def result() -> dict:
@@ -46,57 +46,90 @@ class TrimTest(unittest.TestCase):
             with self.subTest(threshold=threshold), self.assertRaises(ValueError):
                 trim_candidates(result(), threshold)
 
-    @patch("weedeat.trim.run_survey")
-    @patch("weedeat.trim.prune_branch", return_value=(True, "branch removed"))
-    @patch("weedeat.trim.prune_worktree", return_value=(True, "tree removed"))
-    def test_worktrees_are_removed_before_associated_branches(
-        self, remove_tree, remove_branch, survey
-    ) -> None:
+    def mock(self, target, **kwargs):
+        patcher = patch(target, **kwargs)
+        self.addCleanup(patcher.stop)
+        return patcher.start()
+
+    def setUp(self) -> None:
+        self.survey = self.mock("weedeat.trim.run_survey")
+        self.state = self.mock("weedeat.trim.worktree_state", return_value=("state",))
+        self.head = self.mock("weedeat.trim.branch_head", return_value=b"head")
+        self.remove_tree = self.mock("weedeat.trim.prune_worktree", return_value=(True, "tree removed"))
+        self.remove_branch = self.mock("weedeat.trim.prune_branch", return_value=(True, "branch removed"))
+
+    def plan(self, threshold=1):
+        self.survey.return_value = result()
+        return plan_trim("repo", threshold)
+
+    def test_worktrees_are_removed_before_associated_branches(self) -> None:
+        plan = self.plan()
         refreshed = result()
         for branch in refreshed["branches"]:
             branch["checked_out"] = False
-        survey.return_value = refreshed
+        self.survey.side_effect = [result(), refreshed]
         calls = []
-        remove_tree.side_effect = lambda root, row, threshold: (
+        self.remove_tree.side_effect = lambda root, row, threshold: (
             calls.append(("worktree", row["branch"])) or (True, "tree removed")
         )
-        remove_branch.side_effect = lambda root, row, threshold: (
+        self.remove_branch.side_effect = lambda root, row, threshold: (
             calls.append(("branch", row["branch"])) or (True, "branch removed")
         )
-
-        execute_trim("repo", result(), 1)
-
+        execute_trim("repo", plan)
         self.assertEqual(calls, [("worktree", "safe"), ("branch", "safe")])
 
-    @patch("weedeat.trim.run_survey")
-    @patch("weedeat.trim.prune_branch")
-    @patch("weedeat.trim.prune_worktree", return_value=(False, "tree failed"))
-    def test_failed_worktree_removal_protects_its_branch(
-        self, _remove_tree, remove_branch, survey
-    ) -> None:
-        survey.return_value = result()
-
-        outcomes = execute_trim("repo", result(), 1)
-
-        remove_branch.assert_not_called()
+    def test_failed_worktree_removal_protects_its_branch(self) -> None:
+        plan = self.plan()
+        self.remove_tree.return_value = (False, "tree failed")
+        outcomes = execute_trim("repo", plan)
+        self.remove_branch.assert_not_called()
         self.assertIn("branch kept because its worktree was not removed", outcomes[-1][3])
 
-    @patch("weedeat.trim.run_survey")
-    @patch("weedeat.trim.prune_branch")
-    @patch("weedeat.trim.prune_worktree", return_value=(True, "tree removed"))
-    def test_branch_is_kept_if_refresh_moves_it_outside_threshold(
-        self, _remove_tree, remove_branch, survey
-    ) -> None:
+    def test_branch_is_kept_if_refresh_moves_it_outside_threshold(self) -> None:
+        plan = self.plan()
         refreshed = result()
         safe = next(row for row in refreshed["branches"] if row["branch"] == "safe")
         safe["checked_out"] = False
         safe["level"] = 4
-        survey.return_value = refreshed
-
-        outcomes = execute_trim("repo", result(), 1)
-
-        remove_branch.assert_not_called()
+        self.survey.side_effect = [result(), refreshed]
+        outcomes = execute_trim("repo", plan)
+        self.remove_branch.assert_not_called()
         self.assertIn("classification changed", outcomes[-1][3])
+
+    def test_changed_tree_keeps_branch_even_if_still_eligible(self) -> None:
+        plan = self.plan()
+        self.state.return_value = ("changed",)
+        outcomes = execute_trim("repo", plan)
+        self.remove_tree.assert_not_called()
+        self.remove_branch.assert_not_called()
+        self.assertEqual([outcome[2] for outcome in outcomes], [False, False])
+
+    def test_unknown_preview_state_excludes_tree_and_branch(self) -> None:
+        self.state.side_effect = OSError("unreadable")
+        plan = self.plan()
+        self.assertFalse(plan.worktrees)
+        self.assertFalse(plan.branches)
+        self.assertEqual(len(plan.kept), 2)
+
+    def test_branch_ref_moved_after_confirmation(self) -> None:
+        plan = self.plan()
+        refreshed = result()
+        refreshed["branches"][1]["checked_out"] = False
+        self.survey.side_effect = [result(), refreshed]
+        self.head.return_value = b"new head"
+        outcomes = execute_trim("repo", plan)
+        self.remove_branch.assert_not_called()
+        self.assertFalse(outcomes[-1][2])
+
+    def test_new_candidate_is_not_part_of_confirmed_plan(self) -> None:
+        plan = self.plan()
+        refreshed = result()
+        refreshed["worktrees"][2]["level"] = 1
+        refreshed["branches"][1]["checked_out"] = False
+        refreshed["branches"][2]["level"] = 1
+        self.survey.return_value = refreshed
+        outcomes = execute_trim("repo", plan)
+        self.assertEqual([outcome[1] for outcome in outcomes], ["safe", "safe"])
 
 
 if __name__ == "__main__":

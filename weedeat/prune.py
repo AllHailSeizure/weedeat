@@ -21,7 +21,8 @@ def prune_worktree(root: str, entry: dict, threshold: int) -> tuple[bool, str]:
     assert 1 <= entry["level"] <= threshold, "worktree is outside trim threshold"
     assert not entry.get("system_protected"), "protected worktrees cannot be removed"
     assert not entry.get("locked"), "locked worktrees cannot be removed"
-    return _run(root, "worktree", "remove", "--force", entry["path"])
+    flags = ("--force",) if entry["level"] > 1 else ()
+    return _run(root, "worktree", "remove", *flags, entry["path"])
 
 
 def prune_branch(root: str, entry: dict, threshold: int) -> tuple[bool, str]:

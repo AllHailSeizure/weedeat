@@ -12,7 +12,7 @@ from typing import Callable, TextIO
 from weedeat.scan import git, read_manifest, run_survey
 from weedeat.shear import execute_shear, plan_shear
 from weedeat.tags import remove_tag, set_tag, worktree_key
-from weedeat.trim import execute_trim, trim_candidates
+from weedeat.trim import execute_trim, plan_trim
 
 
 InputFn = Callable[[str], str]
@@ -210,17 +210,22 @@ class CommandConsole:
     def _trim_command(self, raw_level: str) -> None:
         try:
             level = int(raw_level)
-            worktrees, branches = trim_candidates(self.result, level)
+            plan = plan_trim(self.root, level)
         except ValueError:
             self._write("Trim level must be a number from 1 to 4.")
             return
-        if not worktrees and not branches:
+        except OSError:
+            self._write("Cannot verify current trim candidates; no changes made.")
+            return
+        for kind, label, _, message in plan.kept:
+            self._write(f"kept: {kind} {label} — {message}")
+        if not plan.worktrees and not plan.branches:
             self._write(f"Nothing is eligible for trim {level}.")
             return
         self._write(f"trim {level} will remove:")
-        for row in worktrees:
+        for row, _ in plan.worktrees:
             self._write(f"- worktree {row.get('branch') or row['path']} ({row['path']})")
-        for row in branches:
+        for row, _ in plan.branches:
             self._write(f"- branch {row['branch']}")
         try:
             confirmed = self.input("Proceed? [y/N] ").strip().lower()
@@ -229,7 +234,7 @@ class CommandConsole:
         if confirmed not in ("y", "yes"):
             self._write("Trim cancelled.")
             return
-        for kind, label, success, message in execute_trim(self.root, self.result, level):
+        for kind, label, success, message in execute_trim(self.root, plan):
             status = "removed" if success else "kept"
             self._write(f"{status}: {kind} {label} — {message}")
         self.refresh()

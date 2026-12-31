@@ -56,7 +56,17 @@ from a Git repository. The prompt lists branches by numeric risk:
 
 Nothing is removed on launch. `trim 1` removes confirmed level-1 entries;
 `trim 2` includes levels 1 and 2, and so on. Every trim previews its work and
-requires confirmation. Use `branch <name> tag <0-4>` or
+requires confirmation. The preview refreshes the survey and captures the
+selected local worktree identities, branch tips, index and Git-visible edits.
+Before each removal, those same candidates are checked again; changed or
+unverifiable state is kept until a new preview. Level 1 uses Git's non-force
+removal, so Git can also reject a late dirty-tree change. Higher levels can
+still force removal of confirmed local changes. Stop editing selected trees
+while trimming: the recheck and Git mutation are not atomic. Trees containing
+Git-ignored files or directories are kept (even non-force Git removal can
+delete them); trim does not open their contents. Common ignored caches and
+virtual environments can therefore block trim. There is no automatic cleanup
+or force override for this safety check. Use `branch <name> tag <0-4>` or
 `worktree <path> tag <0-4>` for a persistent override. A level-0 entry cannot
 be removed by any trim command. Tags are written to
 `.synapse/weedeat-tags.json`; attached branches and worktrees share one tag.
