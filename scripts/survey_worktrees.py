@@ -85,8 +85,8 @@ def main() -> int:
               "defaults. Every uncommitted file counts as real work, so worktrees "
               "dirty only with regenerated files will read as HOLD.")
     if not have_gh:
-        print("\n> `gh` unavailable - merge status could not be checked, so nothing "
-              "is classified SAFE. Everything needs manual review.")
+        print("\n> `gh` PR status could not be checked - automatic classifications "
+              "cannot establish SAFE or STALE. Review manually.")
 
     for level in (1, 2, 3, 4, 0):
         rows = by_level.get(level, [])
@@ -109,12 +109,16 @@ def main() -> int:
         for name in orphans:
             print(f"- `{name}`")
 
-    deletable = [b for b in branch_rows
-                 if b["merged"] and not b["unpushed"] and not b["checked_out"]]
-    keepers = [b for b in branch_rows if not b["merged"] and not b["open_pr"]]
     print("\n## BRANCHES")
-    print(f"- {len(deletable)} merged, not checked out, nothing unpushed - deletable")
-    print(f"- {len(keepers)} with no merged PR and no open PR - need a look before deleting")
+    if have_gh:
+        deletable = [b for b in branch_rows
+                     if b["merged"] and not b["unpushed"] and not b["checked_out"]]
+        keepers = [b for b in branch_rows if not b["merged"] and not b["open_pr"]]
+        print(f"- {len(deletable)} merged, not checked out, nothing unpushed - deletable")
+        print(f"- {len(keepers)} with no merged PR and no open PR - need a look before deleting")
+    else:
+        keepers = branch_rows
+        print(f"- {len(keepers)} with unknown PR status - review manually")
     for row in keepers:
         flag = f" ({row['unpushed']} unpushed)" if row["unpushed"] else ""
         print(f"    - `{row['branch']}`{flag}")
