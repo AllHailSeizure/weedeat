@@ -210,12 +210,15 @@ class CommandConsole:
     def _trim_command(self, raw_level: str) -> None:
         try:
             level = int(raw_level)
-            plan = plan_trim(self.root, level)
+            if level not in range(1, 5):
+                raise ValueError("invalid trim level")
         except ValueError:
             self._write("Trim level must be a number from 1 to 4.")
             return
-        except OSError:
-            self._write("Cannot verify current trim candidates; no changes made.")
+        try:
+            plan = plan_trim(self.root, level)
+        except (OSError, ValueError) as error:
+            self._write(f"Cannot verify current trim candidates: {error}; no changes made.")
             return
         for kind, label, _, message in plan.kept:
             self._write(f"kept: {kind} {label} — {message}")

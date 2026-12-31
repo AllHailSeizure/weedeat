@@ -5,9 +5,11 @@ from __future__ import annotations
 from copy import deepcopy
 from dataclasses import dataclass
 
+from weedeat import scan
 from weedeat.prune import prune_branch, prune_worktree
-from weedeat.scan import run_survey
-from weedeat.trim_state import branch_head, worktree_state
+from weedeat.trim_state import (
+    branch_head, branch_unattached, policy_state, unpushed_matches, worktree_state,
+)
 
 
 Outcome = tuple[str, str, bool, str]
@@ -19,6 +21,7 @@ class TrimPlan:
     worktrees: list[tuple[dict, tuple]]
     branches: list[tuple[dict, bytes]]
     kept: list[Outcome]
+    policy: tuple = ()
 
 
 def trim_candidates(result: dict, threshold: int) -> tuple[list[dict], list[dict]]:
@@ -37,12 +40,49 @@ def trim_candidates(result: dict, threshold: int) -> tuple[list[dict], list[dict
     )
 
 
+def _phase_survey(root: str, policy: tuple) -> dict:
+    """One global classification snapshot per phase, plus strict PR evidence."""
+    if policy_state(root) != policy:
+        raise ValueError("trim policy changed")
+    current = scan.run_survey(root, no_fetch=True)
+    # The legacy survey treats an unsuccessful open-PR lookup as an empty list.
+    # Independently require BOTH queries and agreement before authorizing trim.
+    # This is a constant number of queries per phase, never per candidate.
+    merged, merged_ok = scan.gh_pr_heads("merged", 500)
+    opened, open_ok = scan.gh_pr_heads("open", 300)
+    if not (merged_ok and open_ok and current["gh_available"]):
+        raise ValueError("cannot verify merged and open PR state")
+    for row in current["branches"]:
+        branch = row["branch"]
+        if row["merged"] != (branch in merged) or row["open_pr"] != (branch in opened):
+            raise ValueError("PR state changed during survey")
+    for row in current["worktrees"]:
+        if row["system_protected"]:
+            continue
+        branch = row["branch"]
+        if row["merged"] != (branch in merged) or (
+            row["reason"].startswith("branch has an open PR") != (branch in opened)
+        ):
+            raise ValueError("PR state changed during survey")
+    if policy_state(root) != policy:
+        raise ValueError("trim policy changed during survey")
+    return current
+
+
+def _branch_state(root: str, entry: dict) -> bytes:
+    head = branch_head(root, entry["branch"])
+    if not unpushed_matches(root, head, entry["unpushed"]):
+        raise ValueError("branch unpushed state changed")
+    return head
+
+
 def plan_trim(root: str, threshold: int) -> TrimPlan:
     """Refresh before displaying a preview, recording only those candidates."""
     if threshold not in range(1, 5):
         raise ValueError("trim level must be between 1 and 4")
-    worktrees, branches = trim_candidates(run_survey(root, no_fetch=True), threshold)
-    plan = TrimPlan(threshold, [], [], [])
+    policy = policy_state(root)
+    worktrees, branches = trim_candidates(_phase_survey(root, policy), threshold)
+    plan = TrimPlan(threshold, [], [], [], policy)
     blocked = set()
     for entry in worktrees:
         try:
@@ -59,18 +99,36 @@ def plan_trim(root: str, threshold: int) -> TrimPlan:
         try:
             if branch in blocked:
                 raise ValueError("worktree could not be verified")
-            plan.branches.append((deepcopy(entry), branch_head(root, branch)))
+            plan.branches.append((deepcopy(entry), _branch_state(root, entry)))
         except (OSError, ValueError):
             plan.kept.append(("branch", branch, False, "state could not be verified"))
+    if policy_state(root) != policy:
+        raise ValueError("trim policy changed during preview")
     return plan
 
 
-def _find(root: str, kind: str, key: str, value: str) -> dict:
-    current = run_survey(root, no_fetch=True)
-    matches = [row for row in current[kind] if row[key] == value]
-    if len(matches) != 1:
+def _find(current: dict, kind: str, value: str) -> dict:
+    if "error" in current:
+        raise ValueError(current["error"])
+    entry = current[kind].get(value)
+    if entry is None:
         raise ValueError("confirmed candidate no longer exists")
-    return matches[0]
+    return entry
+
+
+def _phase_or_empty(root: str, plan: TrimPlan) -> dict:
+    try:
+        survey = _phase_survey(root, plan.policy)
+        current = {}
+        for kind, key in (("worktrees", "path"), ("branches", "branch")):
+            rows = {row[key]: row for row in survey[kind]}
+            if len(rows) != len(survey[kind]):
+                raise ValueError("duplicate candidate identity in survey")
+            current[kind] = rows
+        return current
+    except (OSError, ValueError) as error:
+        reason = str(error) if isinstance(error, ValueError) else "local or PR survey unavailable"
+        return {"error": reason}
 
 
 def execute_trim(root: str, plan: TrimPlan) -> list[Outcome]:
@@ -78,11 +136,13 @@ def execute_trim(root: str, plan: TrimPlan) -> list[Outcome]:
     outcomes: list[Outcome] = []
     worktree_success: dict[str, bool] = {}
     threshold = plan.threshold
+    current = _phase_or_empty(root, plan)
     for confirmed, expected_state in plan.worktrees:
         label = confirmed.get("branch") or confirmed["path"]
         try:
-            entry = _find(root, "worktrees", "path", confirmed["path"])
-            if entry != confirmed or worktree_state(root, entry) != expected_state:
+            entry = _find(current, "worktrees", confirmed["path"])
+            if (entry != confirmed or worktree_state(root, entry) != expected_state
+                or policy_state(root) != plan.policy):
                 raise ValueError("confirmation is stale")
         except (OSError, ValueError) as error:
             reason = f" ({error})" if isinstance(error, ValueError) else ""
@@ -93,6 +153,10 @@ def execute_trim(root: str, plan: TrimPlan) -> list[Outcome]:
         if confirmed.get("branch"):
             worktree_success[confirmed["branch"]] = success
 
+    # Removing worktrees can change the branch classification. Refresh once,
+    # then immediately check each confirmed branch's local state before deletion.
+    if plan.worktrees and plan.branches:
+        current = _phase_or_empty(root, plan)
     for confirmed, expected_head in plan.branches:
         branch = confirmed["branch"]
         if branch in worktree_success and not worktree_success[branch]:
@@ -102,7 +166,7 @@ def execute_trim(root: str, plan: TrimPlan) -> list[Outcome]:
             ))
             continue
         try:
-            entry = _find(root, "branches", "branch", branch)
+            entry = _find(current, "branches", branch)
             if entry["checked_out"] or entry.get("system_protected") or (
                 not 1 <= entry.get("level", 0) <= threshold
             ):
@@ -117,8 +181,10 @@ def execute_trim(root: str, plan: TrimPlan) -> list[Outcome]:
                     raise ValueError("classification changed")
             elif entry != confirmed:
                 raise ValueError("classification changed")
-            if branch_head(root, branch) != expected_head:
-                raise ValueError("branch tip changed")
+            if (_branch_state(root, entry) != expected_head
+                or not branch_unattached(root, branch)
+                or policy_state(root) != plan.policy):
+                raise ValueError("branch tip, checkout or policy changed")
         except (OSError, ValueError):
             outcomes.append(("branch", branch, False,
                 "branch state or classification changed or cannot be verified; preview again"))

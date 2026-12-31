@@ -37,7 +37,7 @@ class TrimStateTest(unittest.TestCase):
         patcher = patch("weedeat.scan.gh_pr_heads", side_effect=lambda state, limit: (
             {"topic"} if state == "merged" else set(), True
         ))
-        patcher.start()
+        self.pr_heads = patcher.start()
         self.addCleanup(patcher.stop)
         self.output = io.StringIO()
 
@@ -159,3 +159,73 @@ class TrimStateTest(unittest.TestCase):
             CommandConsole(str(self.repo), initial, lambda _: next(commands), self.output).run()
         mutate.assert_not_called()
         self.assertIn("kept: worktree topic", self.output.getvalue())
+
+    def test_partial_remote_lookup_keeps_preview(self):
+        initial = run_survey(str(self.repo), no_fetch=True)
+        self.pr_heads.side_effect = lambda state, limit: (
+            ({"topic"}, True) if state == "merged" else (set(), False)
+        )
+        commands = iter(("trim 1", "quit"))
+        with patch("weedeat.prune._run") as mutate:
+            CommandConsole(str(self.repo), initial, lambda _: next(commands), self.output).run()
+        mutate.assert_not_called()
+        self.assertIn("cannot verify merged and open PR state", self.output.getvalue())
+
+    def test_remote_lookup_failure_after_preview_keeps_tree_and_branch(self):
+        def fail_open():
+            self.pr_heads.side_effect = lambda state, limit: (
+                ({"topic"}, True) if state == "merged" else (set(), False)
+            )
+        # Use execute_trim directly because the console refreshes after the
+        # guarded operation even if the remote service is unavailable.
+        from weedeat.trim import plan_trim, execute_trim
+        plan = plan_trim(str(self.repo), 1)
+        fail_open()
+        with patch("weedeat.prune._run") as mutate:
+            outcomes = execute_trim(str(self.repo), plan)
+        mutate.assert_not_called()
+        self.assertEqual([outcome[2] for outcome in outcomes], [False, False])
+
+    def test_branch_batch_rechecks_local_state_with_constant_pr_queries(self):
+        from weedeat.trim import plan_trim, execute_trim
+        names = {f"batch-{i:02}" for i in range(30)}
+        for name in sorted(names):
+            git(self.repo, "branch", name)
+        self.pr_heads.side_effect = lambda state, limit: (
+            names if state == "merged" else set(), True
+        )
+        plan = plan_trim(str(self.repo), 1)
+        self.assertEqual(len(plan.branches), 30)
+        self.assertFalse(plan.worktrees)
+        self.pr_heads.reset_mock()
+        real_run = subprocess.run
+        with patch("subprocess.run", wraps=real_run) as run, patch(
+            "weedeat.prune._run", return_value=(True, "mocked branch removal")
+        ) as mutate:
+            outcomes = execute_trim(str(self.repo), plan)
+        self.assertEqual(mutate.call_count, 30)
+        self.assertTrue(all(outcome[2] for outcome in outcomes))
+        self.assertEqual(self.pr_heads.call_count, 4)
+        # One full phase survey (one ancestry query per ref), plus three
+        # immediate local Git checks (tip, ancestry and worktree list) per branch.
+        self.assertLess(run.call_count, 180)
+        print(f"30 confirmed branches: {run.call_count} Git processes, {self.pr_heads.call_count} PR queries")
+
+    def test_later_branch_ref_or_policy_changes_during_batch_are_kept(self):
+        from weedeat.trim import plan_trim, execute_trim
+        from weedeat.tags import set_tag
+        names = {"alpha", "beta", "gamma"}
+        for name in sorted(names):
+            git(self.repo, "branch", name)
+        self.pr_heads.side_effect = lambda state, limit: (
+            names if state == "merged" else set(), True
+        )
+        plan = plan_trim(str(self.repo), 1)
+        def mutate(root, *args):
+            self.assertEqual(args, ("branch", "-D", "alpha"))
+            set_tag(root, "branch", "beta", 0)
+            return True, "mocked; policy changed"
+        with patch("weedeat.prune._run", side_effect=mutate) as remove:
+            outcomes = execute_trim(str(self.repo), plan)
+        remove.assert_called_once()
+        self.assertEqual([outcome[2] for outcome in outcomes], [True, False, False])

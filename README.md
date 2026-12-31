@@ -58,7 +58,8 @@ Nothing is removed on launch. `trim 1` removes confirmed level-1 entries;
 `trim 2` includes levels 1 and 2, and so on. Every trim previews its work and
 requires confirmation. The preview refreshes the survey and captures the
 selected local worktree identities, branch tips, index and Git-visible edits.
-Before each removal, those same candidates are checked again; changed or
+Each removal phase refreshes classification and verifies both PR lookups;
+before each removal, those same candidates are checked locally again; changed or
 unverifiable state is kept until a new preview. Level 1 uses Git's non-force
 removal, so Git can also reject a late dirty-tree change. Higher levels can
 still force removal of confirmed local changes. Stop editing selected trees

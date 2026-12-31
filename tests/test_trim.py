@@ -52,9 +52,11 @@ class TrimTest(unittest.TestCase):
         return patcher.start()
 
     def setUp(self) -> None:
-        self.survey = self.mock("weedeat.trim.run_survey")
+        self.survey = self.mock("weedeat.trim._phase_survey")
         self.state = self.mock("weedeat.trim.worktree_state", return_value=("state",))
-        self.head = self.mock("weedeat.trim.branch_head", return_value=b"head")
+        self.head = self.mock("weedeat.trim._branch_state", return_value=b"head")
+        self.mock("weedeat.trim.policy_state", return_value=("policy",))
+        self.mock("weedeat.trim.branch_unattached", return_value=True)
         self.remove_tree = self.mock("weedeat.trim.prune_worktree", return_value=(True, "tree removed"))
         self.remove_branch = self.mock("weedeat.trim.prune_branch", return_value=(True, "branch removed"))
 

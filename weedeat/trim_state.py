@@ -14,7 +14,7 @@ def _git(root: str, *args: str) -> bytes:
         ["git", "-c", "core.fsmonitor=false", *args], cwd=root,
         capture_output=True, env={**os.environ, "GIT_OPTIONAL_LOCKS": "0"},
     )
-    if result.returncode:
+    if result.returncode or result.stderr:
         raise ValueError(f"cannot verify git {args[0]} state")
     return result.stdout
 
@@ -40,6 +40,19 @@ def branch_head(root: str, branch: str) -> bytes:
     if not head:
         raise ValueError("branch ref is unavailable")
     return head
+
+
+def unpushed_matches(root: str, head: bytes, expected: int) -> bool:
+    count = _git(root, "rev-list", "--count", os.fsdecode(head),
+                 "--not", "--remotes=origin").strip()
+    return count.isdigit() and int(count) == expected
+
+
+def branch_unattached(root: str, branch: str) -> bool:
+    fields = _git(root, "worktree", "list", "--porcelain", "-z").split(b"\0")
+    if not any(field.startswith(b"worktree ") for field in fields):
+        raise ValueError("worktree registration is unavailable")
+    return b"branch " + os.fsencode(f"refs/heads/{branch}") not in fields
 
 
 def _registration(root: str, path: str, branch: str) -> bytes:
@@ -125,6 +138,9 @@ def worktree_state(root: str, entry: dict) -> tuple:
         raise ValueError("worktree path is not a direct registered directory")
     branch = entry.get("branch") or ""
     registered = _registration(root, str(path), branch)
+    head = next(field[5:] for field in registered.split(b"\0") if field.startswith(b"HEAD "))
+    if not unpushed_matches(root, head, entry["unpushed"]):
+        raise ValueError("worktree unpushed state changed")
     identity = _identity(path)
     git_dir = Path(os.fsdecode(_git(str(path), "rev-parse", "--absolute-git-dir").rstrip(b"\r\n")))
     git_identity = _identity(git_dir)
@@ -150,8 +166,21 @@ def worktree_state(root: str, entry: dict) -> tuple:
         paths.append(_ordinary_file(path, record[3:]))
     if (status != read_status() or index != _git(str(path), "ls-files", "--stage", "-z")
         or registered != _registration(root, str(path), branch)
+        or not unpushed_matches(root, head, entry["unpushed"])
         or identity != _identity(path)
         or git_identity != _identity(git_dir)
         or git_dir != Path(os.fsdecode(_git(str(path), "rev-parse", "--absolute-git-dir").rstrip(b"\r\n")))):
         raise ValueError("worktree changed during state verification")
     return registered, identity, git_dir, git_identity, status, index, tuple(paths)
+
+
+def policy_state(root: str) -> tuple:
+    """Detect policy changes without accepting read_tags' permissive fallback."""
+    base = Path(root)
+    try:
+        _identity(base / ".synapse")
+    except FileNotFoundError:
+        return ("no policy directory",)
+    return tuple(_ordinary_file(base, os.fsencode(name)) for name in (
+        ".synapse/weedeat.md", ".synapse/weedeat-tags.json"
+    ))
