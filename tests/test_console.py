@@ -97,7 +97,10 @@ class CommandConsoleTest(unittest.TestCase):
 
     @patch("weedeat.console.run_survey", side_effect=lambda *_args, **_kwargs: survey())
     @patch("weedeat.console.execute_trim", return_value=[])
-    def test_trim_requires_confirmation(self, execute, _scan) -> None:
+    @patch("weedeat.console.plan_trim")
+    def test_trim_requires_confirmation(self, plan, execute, _scan) -> None:
+        from weedeat.trim import TrimPlan
+        plan.return_value = TrimPlan(2, [(survey()["worktrees"][1], ("state",))], [], [])
         output = io.StringIO()
         CommandConsole("repo", survey(), inputs("trim 2", "n", "quit"), output).run()
         execute.assert_not_called()

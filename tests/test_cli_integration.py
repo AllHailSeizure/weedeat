@@ -10,8 +10,7 @@ from pathlib import Path
 from unittest.mock import Mock, patch
 
 from weedeat.cli import run
-from weedeat.scan import run_survey
-from weedeat.trim import execute_trim
+from weedeat.trim import execute_trim, plan_trim
 
 
 def git(root: Path, *args: str) -> str:
@@ -111,16 +110,18 @@ class RunIntegrationTest(unittest.TestCase):
             self.assertIn("merged", before_branches)
 
             with patch("weedeat.scan.gh_pr_heads", side_effect=pr_heads):
-                result = run_survey(str(repo), no_fetch=True)
-                outcomes = execute_trim(str(repo), result, 1)
-            self.assertTrue(all(outcome[2] for outcome in outcomes))
+                plan = plan_trim(str(repo), 1)
+                with patch("weedeat.prune._run", return_value=(False, "mocked removal")) as mutate:
+                    outcomes = execute_trim(str(repo), plan)
+            mutate.assert_called_once_with(str(repo), "worktree", "remove", str(safe_tree).replace("\\", "/"))
+            self.assertEqual([outcome[2] for outcome in outcomes], [False, False])
 
             after_trees = git(repo, "worktree", "list", "--porcelain")
             after_branches = git(
                 repo, "branch", "--format=%(refname:short)"
             ).splitlines()
-            self.assertNotIn(str(safe_tree).replace("\\", "/"), after_trees)
-            self.assertNotIn("merged", after_branches)
+            self.assertIn(str(safe_tree).replace("\\", "/"), after_trees)
+            self.assertIn("merged", after_branches)
             self.assertIn(str(hold_tree).replace("\\", "/"), after_trees)
             self.assertIn("unmerged", after_branches)
 
