@@ -69,8 +69,10 @@ button) leaves the merged branch sharing no commits with the base, so
 `git branch --merged` doesn't see it. On one real run that check found 19 merged
 branches where the PR list found 66 — a 3× undercount that makes live branches
 look abandoned and merged ones look active. Always resolve merge status from
-`gh pr list --state merged`, which the script does. If `gh` is unavailable it
-refuses to classify anything as SAFE rather than guessing.
+`gh pr list --state merged`, which the script does. If `gh` cannot run, or either
+the merged or open PR lookup fails, the survey treats PR status as unknown.
+It assigns neither SAFE nor STALE
+automatically rather than guessing (JSON reports `gh_available: false`).
 
 **Dirty-looking worktrees that hold nothing.** Engines and editors regenerate
 import caches, lockfiles, and uid sidecars whenever a project is opened, so most

@@ -161,11 +161,15 @@ def unpushed_count(root: str, ref: str) -> int:
 
 
 def gh_pr_heads(state: str, limit: int) -> tuple[set[str], bool]:
-    result = subprocess.run(
-        ["gh", "pr", "list", "--state", state, "--limit", str(limit),
-         "--json", "headRefName", "-q", ".[].headRefName"],
-        capture_output=True, text=True, encoding="utf-8", errors="replace",
-    )
+    try:
+        result = subprocess.run(
+            ["gh", "pr", "list", "--state", state, "--limit", str(limit),
+             "--json", "headRefName", "-q", ".[].headRefName"],
+            capture_output=True, text=True, encoding="utf-8", errors="replace",
+        )
+    except OSError:
+        # A missing or otherwise unlaunchable CLI provides no PR evidence.
+        return set(), False
     if result.returncode != 0:
         return set(), False
     return {b.strip() for b in result.stdout.split() if b.strip()}, True
@@ -226,7 +230,7 @@ def classify(tree: dict, root: str, merged: set[str], open_heads: set[str],
     elif is_merged:
         level, why = 1, "PR merged, tree clean, nothing unpushed"
     elif not have_gh:
-        level, why = 4, "gh unavailable - merge status not checked"
+        level, why = 4, "gh PR status not checked (lookup unavailable)"
     else:
         level, why = 2, "no merged PR, no open PR, nothing uncommitted"
 
@@ -289,7 +293,7 @@ def classify_branch(branch: str, *, merged: set[str], open_heads: set[str],
     elif branch in merged:
         level, reason, system_protected = 1, "PR merged, nothing unpushed", False
     elif not have_gh:
-        level, reason, system_protected = 4, "gh unavailable - merge status not checked", False
+        level, reason, system_protected = 4, "gh PR status not checked (lookup unavailable)", False
     else:
         level, reason, system_protected = 2, "no merged PR or open PR", False
     return {
@@ -323,7 +327,13 @@ def run_survey(root: str, no_fetch: bool = False) -> dict:
         git("fetch", "origin", "--prune", cwd=root)
 
     merged, have_gh = gh_pr_heads("merged", 500)
-    open_heads = gh_pr_heads("open", 300)[0] if have_gh else set()
+    open_heads = set()
+    if have_gh:
+        open_heads, have_gh = gh_pr_heads("open", 300)
+    if not have_gh:
+        # A merged head can have a newer open PR. A partial result is
+        # insufficient to establish either SAFE or STALE classifications.
+        merged, open_heads = set(), set()
     trees = list_worktrees(root)
     registered = {str(Path(t["path"]).resolve()).replace("\\", "/")
                   for t in trees if t.get("path")}
