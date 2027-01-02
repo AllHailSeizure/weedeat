@@ -111,8 +111,11 @@ def main() -> int:
 
     print("\n## BRANCHES")
     if have_gh:
+        # A historical merged PR does not establish safety on its own.
+        # Respect both the evidence and the effective (possibly tagged) level.
         deletable = [b for b in branch_rows
-                     if b["merged"] and not b["unpushed"] and not b["checked_out"]]
+                     if b["automatic_level"] == 1 and b["level"] == 1
+                     and not b["system_protected"] and not b["checked_out"]]
         keepers = [b for b in branch_rows if not b["merged"] and not b["open_pr"]]
         print(f"- {len(deletable)} merged, not checked out, nothing unpushed - deletable")
         print(f"- {len(keepers)} with no merged PR and no open PR - need a look before deleting")
