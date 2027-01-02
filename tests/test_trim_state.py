@@ -59,9 +59,17 @@ class TrimStateTest(unittest.TestCase):
         self.assertIn("kept: branch topic", self.output.getvalue())
         self.assertTrue(self.tree.exists())
 
+    def assert_remove_attempt(self, mutate, *, force=False):
+        mutate.assert_called_once()
+        root, verb, action, *arguments = mutate.call_args.args
+        self.assertEqual(Path(root), self.repo)
+        self.assertEqual((verb, action), ("worktree", "remove"))
+        self.assertEqual(arguments[:-1], ["--force"] if force else [])
+        self.assertEqual(Path(arguments[-1]), self.tree)
+        self.assertTrue(self.tree.exists())  # mutation is mocked
+
     def test_clean_unchanged_attempts_normal_git_remove(self):
-        mutate = self.conduct(lambda: None)
-        mutate.assert_called_once_with(str(self.repo), "worktree", "remove", str(self.tree))
+        self.assert_remove_attempt(self.conduct(lambda: None))
 
     def test_new_tracked_edit_after_confirmation(self):
         self.assert_kept(self.conduct(lambda: (self.tree / "tracked.txt").write_text("new edit")))
@@ -91,7 +99,48 @@ class TrimStateTest(unittest.TestCase):
     def test_unchanged_dirty_force_is_still_explicit(self):
         (self.tree / "tracked.txt").write_text("dirty")
         mutate = self.conduct(lambda: None, 3)
-        mutate.assert_called_once_with(str(self.repo), "worktree", "remove", "--force", str(self.tree))
+        self.assert_remove_attempt(mutate, force=True)
+
+    def test_dirty_handle_metadata_change_during_read_is_kept(self):
+        from types import SimpleNamespace
+        (self.tree / "tracked.txt").write_text("dirty")
+        original = os.fstat
+        target = (self.tree / "tracked.txt").lstat()
+        injected = []
+
+        def conduct_changed_handle():
+            calls = 0
+
+            def changed(fd):
+                nonlocal calls
+                info = original(fd)
+                if (info.st_dev, info.st_ino) != (target.st_dev, target.st_ino):
+                    return info
+                calls += 1
+                if calls == 2:
+                    injected.append(True)
+                    # Same identity and bytes; changed metadata on the handle.
+                    fields = {k: getattr(info, k) for k in dir(info) if k.startswith("st_")}
+                    fields["st_ctime_ns"] += 1
+                    return SimpleNamespace(**fields)
+                return info
+
+            patcher = patch("weedeat.trim_state.os.fstat", side_effect=changed)
+            self.addCleanup(patcher.stop)
+            patcher.start()
+
+        self.assert_kept(self.conduct(conduct_changed_handle, 3))
+        self.assertEqual(injected, [True])
+
+    def test_dirty_replaced_inode_is_kept(self):
+        file = self.tree / "tracked.txt"
+        file.write_text("dirty")
+        def replace():
+            original = self.tree.parent / "original"
+            file.rename(original)
+            file.write_bytes(original.read_bytes())
+            os.utime(file, ns=(original.stat().st_atime_ns, original.stat().st_mtime_ns))
+        self.assert_kept(self.conduct(replace, 3))
 
     def test_lock_after_confirmation(self):
         self.assert_kept(self.conduct(lambda: git(self.repo, "worktree", "lock", str(self.tree))))

@@ -90,7 +90,27 @@ def _registration(root: str, path: str, branch: str) -> bytes:
 
 def _stamp(info: os.stat_result) -> tuple[int, ...]:
     return (info.st_dev, info.st_ino, info.st_mode, info.st_size,
-            info.st_mtime_ns, info.st_ctime_ns)
+            info.st_mtime_ns, getattr(info, "st_file_attributes", 0),
+            getattr(info, "st_birthtime_ns", 0), info.st_ctime_ns)
+
+
+def _same_opened_file(path_info: os.stat_result, handle_info: os.stat_result) -> bool:
+    """Compare stable identity across path and handle stat interfaces.
+
+    Windows CPython can report creation time for lstat and change time for
+    fstat (cpython#157671). Compare birth time where available, and retain
+    both full stamps separately across the read and the confirmation.
+    """
+    if not path_info.st_ino or not handle_info.st_ino:
+        return False
+    if not stat.S_ISREG(handle_info.st_mode) or _is_reparse(handle_info):
+        return False
+    if os.name == "nt":
+        birth = getattr(path_info, "st_birthtime_ns", None)
+        opened_birth = getattr(handle_info, "st_birthtime_ns", None)
+        if birth is not None and opened_birth is not None:
+            return _stamp(path_info)[:-1] == _stamp(handle_info)[:-1] and birth == opened_birth
+    return _stamp(path_info) == _stamp(handle_info)
 
 
 def _ordinary_file(root: Path, name: bytes) -> tuple:
@@ -114,18 +134,19 @@ def _ordinary_file(root: Path, name: bytes) -> tuple:
     flags = os.O_RDONLY | getattr(os, "O_BINARY", 0)
     flags |= getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
     with os.fdopen(os.open(path, flags), "rb") as stream:
-        if _stamp(os.fstat(stream.fileno())) != _stamp(original) or (
-            [_identity(parent) for parent in parents] != identities
-        ):
+        opened = os.fstat(stream.fileno())
+        if not _same_opened_file(original, opened) or (
+            _stamp(path.lstat()) != _stamp(original)
+        ) or [_identity(parent) for parent in parents] != identities:
             raise ValueError("changed path identity moved")
         digest = hashlib.sha256()
         while chunk := stream.read(1024 * 1024):
             digest.update(chunk)
-        if _stamp(os.fstat(stream.fileno())) != _stamp(original) or (
+        if _stamp(os.fstat(stream.fileno())) != _stamp(opened) or (
             _stamp(path.lstat()) != _stamp(original)
         ) or [_identity(parent) for parent in parents] != identities:
             raise ValueError("file changed during state verification")
-    return (name, _stamp(original), digest.digest())
+    return (name, _stamp(original), _stamp(opened), digest.digest())
 
 
 def worktree_state(root: str, entry: dict) -> tuple:
